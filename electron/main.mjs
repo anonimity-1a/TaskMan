@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, session } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, session, Tray } from "electron";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
@@ -13,8 +13,10 @@ app.setPath("userData", path.join(app.getPath("appData"), "TaskMan"));
 
 let appOrigin = null;
 let mainWindow = null;
+let tray = null;
 let stopEmbedded = null;
 let shuttingDown = false;
+let notedTray = false;
 
 const allowedOrigins = new Set([
   "http://localhost:5173",
@@ -75,8 +77,40 @@ const createWindow = (url) => {
     if (!isAllowedUrl(url)) event.preventDefault();
   });
 
+  window.on("close", (event) => {
+    if (isDev || shuttingDown) return;
+    event.preventDefault();
+    window.hide();
+    if (notedTray || !tray) return;
+    notedTray = true;
+    try {
+      tray.displayBalloon({
+        iconType: "info",
+        title: "TaskMan is still running",
+        content: "TaskMan stays in the system tray. Right-click the icon and choose Quit to close it.",
+      });
+    } catch {
+      /* The window is already hidden. */
+    }
+  });
+
   window.loadURL(url);
   mainWindow = window;
+};
+
+const createTray = () => {
+  const image = nativeImage.createFromPath(path.join(root, "tray.png"));
+  tray = new Tray(image.isEmpty() ? nativeImage.createFromPath(path.join(root, "icon.ico")) : image);
+  tray.setToolTip("TaskMan");
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: "Open TaskMan", click: () => focusWindow() },
+      { type: "separator" },
+      { label: "Quit", click: () => app.quit() },
+    ]),
+  );
+  tray.on("click", () => focusWindow());
+  tray.on("double-click", () => focusWindow());
 };
 
 const ensureSecret = async (userData) => {
@@ -161,6 +195,7 @@ if (!gotLock) {
       appOrigin = `http://127.0.0.1:${port}`;
       allowedOrigins.add(appOrigin);
       installRequestGuard();
+      createTray();
       createWindow(`${appOrigin}/`);
     } catch (error) {
       dialog.showErrorBox("TaskMan could not start", error?.message ?? "TaskMan could not start.");
@@ -170,6 +205,10 @@ if (!gotLock) {
 }
 
 app.on("before-quit", (event) => {
+  if (tray) {
+    tray.destroy();
+    tray = null;
+  }
   if (!stopEmbedded || shuttingDown) return;
   shuttingDown = true;
   event.preventDefault();
@@ -179,5 +218,5 @@ app.on("before-quit", (event) => {
 });
 
 app.on("window-all-closed", () => {
-  app.quit();
+  if (isDev) app.quit();
 });

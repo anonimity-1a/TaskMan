@@ -70,4 +70,6 @@ That writes two Windows programs into `release/`:
 
 The installed app keeps accounts and tasks for that Windows user in `%APPDATA%\TaskMan`. Each computer has its own accounts. The window starts its own local server on `127.0.0.1`, so nothing else has to be running.
 
+Closing the window leaves TaskMan running in the system tray. Click the tray icon to open it again. Right-click that icon and choose Quit to stop it.
+
 `npm start` still opens the Electron window against the Vite dev server on port 5173. Use `npm run dev` while changing the app.
