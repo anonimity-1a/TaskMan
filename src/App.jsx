@@ -16,6 +16,7 @@ import { AuthScreen } from "./components/AuthScreen.jsx";
 import { Board } from "./components/Board.jsx";
 import { BrowseView } from "./components/BrowseView.jsx";
 import { DisplayMenu } from "./components/DisplayMenu.jsx";
+import { HabitsView } from "./components/HabitsView.jsx";
 import { HelpDialog } from "./components/HelpDialog.jsx";
 import { MonthBoard } from "./components/MonthBoard.jsx";
 import { QuickAdd } from "./components/QuickAdd.jsx";
@@ -25,7 +26,7 @@ import { Sidebar } from "./components/Sidebar.jsx";
 import { TaskDetail } from "./components/TaskDetail.jsx";
 import { TaskList } from "./components/TaskList.jsx";
 import { exportTodoistCsv, importTodoistCsv } from "./csv.js";
-import { loadDisplay, saveDisplay } from "./display.js";
+import { DISPLAY_STORAGE_VERSION, loadDisplay, saveDisplay } from "./display.js";
 import { automaticReminder, localTime, setDatePrefs } from "./dates.js";
 import { applyTheme, clearSettings, loadSettings, playCompleteSound, saveSettings } from "./settings.js";
 import { applyPriorityShorthand, parseQuickAdd } from "./parse.js";
@@ -74,6 +75,7 @@ const titles = {
   search: "Search",
   browse: "Filters & Labels",
   reporting: "Reporting",
+  habits: "Discipline",
 };
 
 const eyebrows = {
@@ -83,6 +85,7 @@ const eyebrows = {
   search: "Search results",
   browse: "Library",
   reporting: "Overview",
+  habits: "Daily",
   project: "Project",
   label: "Label",
   filter: "Saved filter",
@@ -363,7 +366,7 @@ export function App() {
     setDisplay(loadDisplay(view));
     setMoreOpen(false);
     setDataMenu(false);
-  }, [view.kind, view.id]);
+  }, [view.kind, view.id, DISPLAY_STORAGE_VERSION]);
 
   const updateDisplay = (next) => {
     setDisplay(next);
@@ -566,9 +569,10 @@ export function App() {
     view.kind === "today"
       ? new Date(`${today}T00:00:00`).toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" })
       : eyebrows[view.kind] ?? "View";
-  const openCount = view.kind === "browse" || view.kind === "reporting" ? null : selection.open.length;
-  const board = display.layout === "board" && view.kind !== "browse" && view.kind !== "reporting";
-  const month = display.layout === "calendar" && view.kind !== "browse" && view.kind !== "reporting";
+  const standalone = view.kind === "browse" || view.kind === "reporting" || view.kind === "habits";
+  const openCount = standalone ? null : selection.open.length;
+  const board = display.layout === "board" && !standalone;
+  const month = display.layout === "calendar" && !standalone;
   const sequence = selection.visible ?? [];
   const selectedIndex = sequence.findIndex((task) => task.id === selectedId);
   const emptyCopy = {
@@ -675,7 +679,7 @@ export function App() {
               {project?.description ? <p className="mt-1.5 truncate text-sm text-neutral-400">{project.description}</p> : null}
             </div>
           </div>
-          {view.kind === "browse" || view.kind === "reporting" ? null : (
+          {standalone ? null : (
             <div className="tm-rule flex shrink-0 items-center gap-0.5 rounded-lg border bg-white/[0.02] p-0.5">
               <DisplayMenu display={display} onChange={updateDisplay} />
               <span className="tm-rule h-5 border-l" aria-hidden="true" />
@@ -878,6 +882,15 @@ export function App() {
             />
           ) : view.kind === "reporting" ? (
             <ReportingView doc={doc} counts={counts} />
+          ) : view.kind === "habits" ? (
+            <HabitsView
+              doc={doc}
+              today={today}
+              weekStart={settings.weekStart}
+              onChange={(next) => {
+                if (next !== doc) commit(next);
+              }}
+            />
           ) : board ? (
             <Board
               doc={doc}

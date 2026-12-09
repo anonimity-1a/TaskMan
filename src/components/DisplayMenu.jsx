@@ -13,7 +13,7 @@ const GROUPING = [
 ];
 
 const SORTING = [
-  ["default", "Default"],
+  ["default", "None"],
   ["name", "Name"],
   ["date", "Date"],
   ["added", "Date added"],
@@ -352,6 +352,17 @@ export function DisplayMenu({ display, onChange }) {
                     </div>
                   ) : null}
                 </div>
+                <button
+                  type="button"
+                  disabled={delta.filter === 0}
+                  onClick={() => {
+                    set({ date: "all", created: "all", priorities: [] });
+                    setMenu(null);
+                  }}
+                  className="mt-2 w-full rounded-md px-1 py-1.5 text-left text-sm font-medium text-[var(--accent-text)] hover:bg-white/5 disabled:cursor-default disabled:opacity-40 disabled:hover:bg-transparent"
+                >
+                  Clear filters
+                </button>
               </div>
             ) : null}
           </section>

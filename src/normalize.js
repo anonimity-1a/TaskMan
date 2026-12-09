@@ -1,5 +1,5 @@
 import { COLORS, INBOX_ID, isProjectColor, normalizePriority } from "./constants.js";
-import { normalizeDate, normalizeRecurrence, normalizeTime } from "./dates.js";
+import { localISODate, normalizeDate, normalizeRecurrence, normalizeTime } from "./dates.js";
 
 const text = (value, max) =>
   typeof value === "string" ? value.trim().slice(0, max) : "";
@@ -235,5 +235,47 @@ export const normalizeDocument = (input) => {
     commentIds.add(comment.id);
   }
 
-  return { projects, sections, labels, filters, tasks, comments };
+  const habits = normalizeHabits(source);
+  return { projects, sections, labels, filters, tasks, comments, habits: habits.habits, checks: habits.checks };
+};
+
+const STARTER_HABITS = 8;
+
+const starterHabits = () => {
+  const createdOn = localISODate();
+  return Array.from({ length: STARTER_HABITS }, (_, index) => ({
+    id: `habit-blank-${index + 1}`,
+    name: "",
+    order: index + 1,
+    createdOn,
+    tracked: false,
+  }));
+};
+
+const normalizeHabits = (source) => {
+  if (!Array.isArray(source.habits)) return { habits: starterHabits(), checks: {} };
+  const habits = [];
+  const ids = new Set();
+  for (const habit of source.habits.slice(0, 200)) {
+    if (!habit || typeof habit.id !== "string" || ids.has(habit.id)) continue;
+    habits.push({
+      id: habit.id,
+      name: text(habit.name, 80),
+      order: Number.isFinite(habit.order) ? habit.order : habits.length + 1,
+      createdOn: normalizeDate(habit.createdOn) ?? localISODate(),
+      tracked: habit.tracked === true,
+    });
+    ids.add(habit.id);
+  }
+  const checks = {};
+  const raw =
+    source.checks && typeof source.checks === "object" && !Array.isArray(source.checks)
+      ? source.checks
+      : {};
+  for (const id of ids) {
+    const dates = Array.isArray(raw[id]) ? raw[id] : [];
+    const unique = [...new Set(dates.filter((date) => normalizeDate(date)))].sort();
+    if (unique.length) checks[id] = unique.slice(0, 8000);
+  }
+  return { habits, checks };
 };

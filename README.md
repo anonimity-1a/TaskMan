@@ -57,11 +57,17 @@ After sign-in, tasks are kept in this browser under `tasks_cache_<user id>`. The
 
 An empty account can still import an older browser copy from `local-tasks-document`, or the desktop file `%APPDATA%\local-tasks\data.json`.
 
-## Production desktop window
+## Desktop app
 
 ```bash
-npm run build
-npm start
+npm run build:desktop
 ```
 
-`npm start` loads `dist/` inside Electron and talks to the API on `http://127.0.0.1:8787`. Build with `VITE_API_URL` when that window should use another API origin.
+That writes two Windows programs into `release/`:
+
+- `TaskMan-Setup.exe` is the installer. A friend runs it, and TaskMan appears on the desktop and in the Start menu. Node.js is not required.
+- `TaskMan.exe` is a single portable program. Copy it anywhere and open it.
+
+The installed app keeps accounts and tasks for that Windows user in `%APPDATA%\TaskMan`. Each computer has its own accounts. The window starts its own local server on `127.0.0.1`, so nothing else has to be running.
+
+`npm start` still opens the Electron window against the Vite dev server on port 5173. Use `npm run dev` while changing the app.

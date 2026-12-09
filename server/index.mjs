@@ -20,8 +20,11 @@ const dataFile = process.env.TASKMAN_DATA
 const legacyFile = process.env.TASKMAN_LEGACY
   ? path.resolve(process.env.TASKMAN_LEGACY)
   : path.join(path.dirname(dataFile), "document.json");
-const port = Number(process.env.PORT) || 8787;
-const distDir = path.resolve(process.cwd(), "dist");
+const distDir = process.env.TASKMAN_DIST
+  ? path.resolve(process.env.TASKMAN_DIST)
+  : path.resolve(process.cwd(), "dist");
+const listenPort = () => Number(process.env.PORT) || 8787;
+const listenHost = () => process.env.TASKMAN_HOST || "0.0.0.0";
 const db = await openDatabase({ file: dataFile, legacyFile });
 const listeners = new Map();
 
@@ -131,6 +134,11 @@ const contentTypes = {
   ".webmanifest": "application/manifest+json",
   ".png": "image/png",
   ".ico": "image/x-icon",
+  ".webp": "image/webp",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".ttf": "font/ttf",
+  ".otf": "font/otf",
 };
 
 const serveStatic = async (request, response, pathname) => {
@@ -402,8 +410,8 @@ const handleApi = async (request, response, url) => {
     response.end();
     return;
   }
-  if (request.method === "GET" && url.pathname === "/api/health") {
-    sendJson(request, response, 200, { ok: true });
+  if ((request.method === "GET" || request.method === "HEAD") && url.pathname === "/api/health") {
+    sendJson(request, response, 200, request.method === "HEAD" ? undefined : { ok: true });
     return;
   }
   if (url.pathname.startsWith("/api/auth/")) {
@@ -440,6 +448,39 @@ const server = createServer((request, response) => {
   });
 });
 
-server.listen(port, "0.0.0.0", () => {
-  console.log(`TaskMan listening on ${port}`);
-});
+let listening = false;
+
+export const startServer = () =>
+  new Promise((resolve, reject) => {
+    if (listening) {
+      resolve();
+      return;
+    }
+    const onError = (error) => {
+      server.off("error", onError);
+      reject(error);
+    };
+    server.once("error", onError);
+    server.listen(listenPort(), listenHost(), () => {
+      server.off("error", onError);
+      listening = true;
+      console.log(`TaskMan listening on ${listenHost()}:${listenPort()}`);
+      resolve();
+    });
+  });
+
+export const stopServer = () =>
+  new Promise((resolve) => {
+    if (!listening) {
+      resolve();
+      return;
+    }
+    server.close(() => {
+      listening = false;
+      resolve();
+    });
+  });
+
+if (process.env.TASKMAN_EMBEDDED !== "1") {
+  await startServer();
+}

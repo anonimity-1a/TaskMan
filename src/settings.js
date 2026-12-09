@@ -108,6 +108,7 @@ export const defaultSettings = () => ({
     upcoming: true,
     browse: true,
     reporting: true,
+    habits: true,
   },
   showCounts: true,
   quickAdd: {

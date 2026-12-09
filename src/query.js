@@ -303,7 +303,7 @@ const present = (display, mode, openTasks, doneTasks, structural, today, doc) =>
 };
 
 export const selectView = (doc, view, today, display = { sorting: "default", direction: "asc", grouping: "none", showCompleted: false, priorities: [], date: "all", created: "all" }) => {
-  if (view.kind === "browse" || view.kind === "reporting") {
+  if (view.kind === "browse" || view.kind === "reporting" || view.kind === "habits") {
     return { mode: "flat", open: [], done: [], groups: null, visible: [] };
   }
   const tasks = pool(doc, view);

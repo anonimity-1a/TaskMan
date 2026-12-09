@@ -6,6 +6,7 @@ import {
   ChevronDown,
   CircleHelp,
   Inbox,
+  ListChecks,
   LogOut,
   PanelLeft,
   Plus,
@@ -23,6 +24,7 @@ import { descendantProjectIds } from "../model.js";
 const nav = [
   { kind: "inbox", label: "Inbox", icon: Inbox },
   { kind: "today", label: "Today", icon: CalendarDays },
+  { kind: "habits", label: "Discipline", icon: ListChecks },
   { kind: "upcoming", label: "Upcoming", icon: CalendarClock },
 ];
 
@@ -55,7 +57,7 @@ export function Sidebar({
   accountName = "",
   avatar = "",
   showCounts = true,
-  sidebarItems = { inbox: true, today: true, upcoming: true, browse: true, reporting: true },
+  sidebarItems = { inbox: true, today: true, upcoming: true, browse: true, reporting: true, habits: true },
   onOpenSettings,
   onLogout,
   onClose,
@@ -223,7 +225,7 @@ export function Sidebar({
             >
               <Icon className={`size-4 ${active ? "text-[var(--accent-text)]" : "text-neutral-500"}`} aria-hidden="true" />
               <span className={`flex-1 ${active ? "font-semibold" : ""}`}>{item.label}</span>
-              {showCounts && (item.kind === "upcoming" ? count > 0 : true) ? (
+              {showCounts && item.kind !== "habits" && (item.kind === "upcoming" ? count > 0 : true) ? (
                 <span className={`tm-mono text-[11px] ${active ? "text-[var(--mark)]" : "text-neutral-500"}`}>{count}</span>
               ) : null}
             </button>

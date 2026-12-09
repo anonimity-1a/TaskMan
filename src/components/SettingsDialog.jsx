@@ -12,6 +12,7 @@ import {
   Flag,
   Hash,
   Inbox,
+  ListChecks,
   Lock,
   MapPin,
   Palette,
@@ -625,6 +626,7 @@ function SidebarSection({ settings, onChange }) {
   const items = [
     ["inbox", "Inbox", Inbox],
     ["today", "Today", CalendarDays],
+    ["habits", "Discipline", ListChecks],
     ["upcoming", "Upcoming", Calendar],
     ["browse", "Filters & Labels", SlidersHorizontal],
     ["reporting", "Reporting", TrendingUp],
