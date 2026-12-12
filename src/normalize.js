@@ -43,26 +43,31 @@ const breakParentCycles = (tasks) => {
   }
 };
 
-export const emptyDocument = () => ({
-  projects: [
-    {
-      id: INBOX_ID,
-      name: "Inbox",
-      description: "",
-      color: "charcoal",
-      favorite: false,
-      archived: false,
-      view: "list",
-      teamId: null,
-      parentId: null,
-    },
-  ],
-  sections: [],
-  labels: [],
-  filters: [],
-  tasks: [],
-  comments: [],
-});
+export const emptyDocument = () => {
+  const seeded = normalizeHabits({});
+  return {
+    projects: [
+      {
+        id: INBOX_ID,
+        name: "Inbox",
+        description: "",
+        color: "charcoal",
+        favorite: false,
+        archived: false,
+        view: "list",
+        teamId: null,
+        parentId: null,
+      },
+    ],
+    sections: [],
+    labels: [],
+    filters: [],
+    tasks: [],
+    comments: [],
+    habits: seeded.habits,
+    checks: seeded.checks,
+  };
+};
 
 export const normalizeDocument = (input) => {
   const source = input && typeof input === "object" ? input : {};

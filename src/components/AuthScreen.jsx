@@ -1,9 +1,15 @@
 import { useState } from "react";
+import { Download } from "lucide-react";
+import { version as appVersion } from "../../package.json";
 import { loginAccount, registerAccount } from "../api.js";
 import logoText from "../../TaskManLogoText.svg";
+import { OnlineAccount } from "./OnlineAccount.jsx";
 
 const fieldClass =
   "tm-rule mt-1.5 w-full rounded-md border bg-[var(--field)] px-3 py-2.5 text-sm text-neutral-100 outline-none focus:border-[var(--accent)]";
+
+const downloadClass =
+  "grid size-7 shrink-0 place-items-center rounded-md text-neutral-400 hover:bg-white/5 hover:text-[var(--accent-text)]";
 
 export function AuthScreen({ onAuth }) {
   const [mode, setMode] = useState("login");
@@ -14,6 +20,9 @@ export function AuthScreen({ onAuth }) {
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
   const register = mode === "register";
+  const installerFile = `TaskMan-Setup-${appVersion}.exe`;
+  const extensionFile = `TaskMan-Extension-${appVersion}.zip`;
+  const inExtension = window.location.protocol === "chrome-extension:" || window.location.protocol === "moz-extension:";
 
   return (
     <main className="grid h-full bg-[var(--canvas)] text-neutral-100 md:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
@@ -22,15 +31,37 @@ export function AuthScreen({ onAuth }) {
           <img src={logoText} alt="TaskMan" className="h-9 w-auto" />
         </div>
         <div>
-          <p className="tm-eyebrow">Self-hosted</p>
+          <p className="tm-eyebrow">v{appVersion}</p>
           <p className="mt-3 max-w-sm font-display text-4xl leading-tight font-bold tracking-tight text-white">
-            One server. Your own account. Every device.
+            Open Source, Fully Free. Plan it, Follow it
           </p>
           <ul className="tm-rule mt-8 max-w-sm border-t">
             {["Website", "Desktop window", "Phone browser", "Browser extension"].map((item) => (
               <li key={item} className="tm-rule flex items-center gap-3 border-b py-2.5 text-sm text-neutral-300">
-                <span className="tm-check size-1.5 bg-[var(--accent)]" />
-                {item}
+                <span className="tm-check size-1.5 shrink-0 bg-[var(--accent)]" />
+                <span className="min-w-0 flex-1">{item}</span>
+                {item === "Desktop window" && !window.desktop ? (
+                  <a
+                    href={`/updates/${installerFile}`}
+                    download={installerFile}
+                    className={downloadClass}
+                    aria-label="Download the Windows installer"
+                    title="Download Windows installer"
+                  >
+                    <Download className="size-4" />
+                  </a>
+                ) : null}
+                {item === "Browser extension" && !inExtension ? (
+                  <a
+                    href={`/updates/${extensionFile}`}
+                    download={extensionFile}
+                    className={downloadClass}
+                    aria-label="Download the browser extension"
+                    title="Download browser extension"
+                  >
+                    <Download className="size-4" />
+                  </a>
+                ) : null}
               </li>
             ))}
           </ul>
@@ -38,8 +69,8 @@ export function AuthScreen({ onAuth }) {
         <p className="tm-eyebrow">Press Ctrl K to add a task</p>
       </aside>
       <div className="grid place-items-center px-4 py-10">
-        <form
-          className="w-full max-w-sm"
+        <div className="w-full max-w-sm">
+        <form className="w-full"
           onSubmit={async (event) => {
             event.preventDefault();
             setPending(true);
@@ -133,6 +164,8 @@ export function AuthScreen({ onAuth }) {
             {register ? "Already have an account? Sign in" : "Need an account? Register"}
           </button>
         </form>
+        <OnlineAccount />
+        </div>
       </div>
     </main>
   );

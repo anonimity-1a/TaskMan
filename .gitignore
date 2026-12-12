@@ -3,4 +3,5 @@ dist/
 extension/dist/
 data/
 release/
+updates/
 *.log

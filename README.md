@@ -63,13 +63,32 @@ An empty account can still import an older browser copy from `local-tasks-docume
 npm run build:desktop
 ```
 
-That writes two Windows programs into `release/`:
+That writes Windows programs into `release/`:
 
-- `TaskMan-Setup.exe` is the installer. A friend runs it, and TaskMan appears on the desktop and in the Start menu. Node.js is not required.
+- `TaskMan-Setup-<version>.exe` is the installer. A friend runs it, and TaskMan appears on the desktop and in the Start menu. Node.js is not required.
 - `TaskMan.exe` is a single portable program. Copy it anywhere and open it.
+- `latest.yml` and `TaskMan-Setup-<version>.exe.blockmap` are the update files. Installed copies read `latest.yml` to see if a newer version exists.
 
-The installed app keeps accounts and tasks for that Windows user in `%APPDATA%\TaskMan`. Each computer has its own accounts. The window starts its own local server on `127.0.0.1`, so nothing else has to be running.
+The installed app keeps accounts and tasks for that Windows user in `%APPDATA%\TaskMan` until Online account is turned on. The window starts its own local server on `127.0.0.1`, so nothing else has to be running.
 
-Closing the window leaves TaskMan running in the system tray. Click the tray icon to open it again. Right-click that icon and choose Quit to stop it.
+Closing the window leaves TaskMan running in the system tray. Click the tray icon to open it again. Right-click that icon and choose Quit to stop it. Closing the window does not install an update.
+
+### Send an update
+
+Raise `version` in `package.json`, then run `npm run build:desktop`. Copy these files from `release/` into the folder served at `https://taskman.aamoghtech.org/updates`:
+
+- `latest.yml`
+- `TaskMan-Setup-<version>.exe`
+- `TaskMan-Setup-<version>.exe.blockmap`
+
+`latest.yml` has to be available at `https://taskman.aamoghtech.org/updates/latest.yml`. That file is what the installed apps read.
+
+An installed copy checks that address when it opens, and again every four hours. A bar names the new version and offers **Install now** and **Later**. Install now downloads the installer and runs it. Later hides the bar until the next time that person opens TaskMan. The portable `TaskMan.exe` does not update itself. Friends who installed a build from before this check have to run one new installer by hand. After that, they get the bar.
+
+Windows may show SmartScreen when the installer runs, because the app is not signed.
+
+### Online account
+
+The sign-in screen and Settings → General have an **Online account** switch. It is only in the desktop app. Off keeps using the account on this computer. On signs in to the server address, which starts as `https://taskman.aamoghtech.org`. Each server keeps its own sign-in. Tasks already stored on the computer stay in `%APPDATA%\TaskMan\taskman.json` when the switch changes. The choice is saved in `%APPDATA%\TaskMan\connection.json`.
 
 `npm start` still opens the Electron window against the Vite dev server on port 5173. Use `npm run dev` while changing the app.

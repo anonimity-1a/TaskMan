@@ -140,7 +140,21 @@ export function HabitsView({ doc, today, weekStart, onChange }) {
 
 function HabitRow({ habit, dates, today, checked, onRename, onTracked, onToggle, onDelete }) {
   const [name, setName] = useState(habit.name);
+  const nameRef = useRef(name);
+  const renameRef = useRef(onRename);
+  nameRef.current = name;
+  renameRef.current = onRename;
   useEffect(() => setName(habit.name), [habit.name]);
+  useEffect(() => {
+    const flush = () => renameRef.current(nameRef.current);
+    window.addEventListener("pagehide", flush, true);
+    return () => window.removeEventListener("pagehide", flush, true);
+  }, []);
+  useEffect(() => {
+    if (name === habit.name) return undefined;
+    const timer = setTimeout(() => renameRef.current(name), 400);
+    return () => clearTimeout(timer);
+  }, [habit.name, name]);
   const label = habit.name.trim() || "untitled habit";
 
   return (

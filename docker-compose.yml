@@ -12,8 +12,10 @@ services:
       TASKMAN_DATA: /data/taskman.json
       TASKMAN_LEGACY: /data/document.json
       TASKMAN_JWT_SECRET: ${TASKMAN_JWT_SECRET:?Set TASKMAN_JWT_SECRET}
+      TASKMAN_UPDATES: /updates
     volumes:
       - taskman-data:/data
+      - ./updates:/updates
     restart: always
 
 volumes:

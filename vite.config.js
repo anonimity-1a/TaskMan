@@ -29,9 +29,15 @@ export default defineConfig({
         timeout: 0,
         proxyTimeout: 0,
       },
+      "/updates": {
+        target: "http://127.0.0.1:8787",
+        changeOrigin: true,
+        timeout: 0,
+        proxyTimeout: 0,
+      },
     },
     watch: {
-      ignored: ["**/*.crdownload", "**/*.~tmp", "**/*.tmp"],
+      ignored: ["**/*.crdownload", "**/*.~tmp", "**/*.tmp", "**/release/**", "**/updates/**"],
     },
   },
 });

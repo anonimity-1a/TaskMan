@@ -29,6 +29,7 @@ import {
   X,
 } from "lucide-react";
 import { PALETTES, QUICK_ACTIONS, SETTINGS_SECTIONS, WEEKDAY_OPTIONS } from "../settings.js";
+import { OnlineAccount } from "./OnlineAccount.jsx";
 import { TeamGeneral, TeamPeople, TeamWizard } from "./TeamSettings.jsx";
 
 const ACTION_ICONS = {
@@ -400,6 +401,7 @@ function GeneralSection({ settings, onChange, onReload, onHelp }) {
 
   return (
     <div className="space-y-6">
+      <OnlineAccount divided />
       <Select label="Language" value={settings.language} onChange={() => undefined}>
         <option value="en">English</option>
       </Select>

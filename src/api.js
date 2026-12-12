@@ -27,7 +27,8 @@ const request = async (path, options = {}) => {
         ...(options.headers ?? {}),
       },
     });
-  } catch {
+  } catch (error) {
+    if (error?.name === "AbortError") throw error;
     throw new ApiError("Could not reach TaskMan. This change was not saved.", 0);
   }
   return response;
@@ -107,6 +108,25 @@ export const loadSnapshot = async () => {
   if (response.status === 401) throw new ApiError("Sign in again.", 401);
   if (!response.ok) throw new ApiError("Could not load tasks.", response.status);
   return snapshotFrom(body);
+};
+
+export const keepaliveSave = (document, revision) => {
+  const session = getSession();
+  if (!session || !document || !Number.isInteger(revision)) return;
+  try {
+    fetch(`${apiBase()}/tasks`, {
+      method: "PUT",
+      keepalive: true,
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${session.token}`,
+        "If-Match": String(revision),
+      },
+      body: JSON.stringify(normalizeDocument(document)),
+    }).catch(() => undefined);
+  } catch {
+    /* The browser keeps the local copy and sends it again on the next sign-in. */
+  }
 };
 
 export const saveSnapshot = async (document, revision) => {

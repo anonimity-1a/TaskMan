@@ -1,12 +1,18 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, session, Tray } from "electron";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.dirname(fileURLToPath(import.meta.url));
+const require = createRequire(import.meta.url);
 const isDev = !app.isPackaged;
+
+const UPDATE_FEED = "https://taskman.aamoghtech.org/updates";
+const DEFAULT_SERVER = "https://taskman.aamoghtech.org";
+const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
 
 app.setAppUserModelId("org.aamoghtech.taskman");
 app.setPath("userData", path.join(app.getPath("appData"), "TaskMan"));
@@ -17,6 +23,17 @@ let tray = null;
 let stopEmbedded = null;
 let shuttingDown = false;
 let notedTray = false;
+let autoUpdater = null;
+let installRequested = false;
+let updateTimer = null;
+let network = { enabled: false, server: DEFAULT_SERVER };
+let updateState = {
+  phase: "idle",
+  version: null,
+  percent: null,
+  dismissed: false,
+  message: null,
+};
 
 const allowedOrigins = new Set([
   "http://localhost:5173",
@@ -26,7 +43,55 @@ const allowedOrigins = new Set([
 ]);
 
 const legacyFile = () => path.join(app.getPath("appData"), "local-tasks", "data.json");
-const oldConnectionFile = () => path.join(app.getPath("userData"), "connection.json");
+const connectionFile = () => path.join(app.getPath("userData"), "connection.json");
+
+const normalizeServer = (value) => {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  let url;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+  if (url.username || url.password || url.search || url.hash) return null;
+  const pathname = url.pathname.replace(/\/+$/, "");
+  if (pathname && pathname !== "/api") return null;
+  return url.origin;
+};
+
+const publicNetwork = () => ({
+  enabled: network.enabled,
+  server: network.server,
+  apiUrl: network.enabled ? `${network.server}/api` : "",
+});
+
+const loadConnection = async () => {
+  try {
+    const parsed = JSON.parse(await readFile(connectionFile(), "utf8"));
+    network = {
+      enabled: parsed?.network === true,
+      server: normalizeServer(parsed?.server) ?? DEFAULT_SERVER,
+    };
+  } catch {
+    network = { enabled: false, server: DEFAULT_SERVER };
+  }
+};
+
+const isUpdateFeed = (url) => {
+  try {
+    const parsed = new URL(url);
+    const feed = new URL(UPDATE_FEED);
+    if (parsed.origin !== feed.origin) return false;
+    const pathName = parsed.pathname.replace(/\/+$/, "") || "/";
+    const feedPath = feed.pathname.replace(/\/+$/, "") || "/";
+    return pathName === feedPath || pathName.startsWith(`${feedPath}/`);
+  } catch {
+    return false;
+  }
+};
 
 const isAllowedUrl = (url) => {
   if (
@@ -37,9 +102,14 @@ const isAllowedUrl = (url) => {
   ) {
     return true;
   }
+  if (isUpdateFeed(url)) return true;
   try {
     const origin = new URL(url).origin;
     if (appOrigin && origin === appOrigin) return true;
+    if (network.enabled) {
+      const serverOrigin = new URL(network.server).origin;
+      if (origin === serverOrigin) return true;
+    }
     return allowedOrigins.has(origin);
   } catch {
     return false;
@@ -159,11 +229,144 @@ const startEmbeddedServer = async () => {
 };
 
 const focusWindow = () => {
-  if (!mainWindow) return;
+  if (!mainWindow || mainWindow.isDestroyed()) return;
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
   mainWindow.focus();
 };
+
+const sendUpdate = () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send("updater:status", updateState);
+};
+
+const canUpdate = () =>
+  app.isPackaged &&
+  process.platform === "win32" &&
+  !process.env.PORTABLE_EXECUTABLE_DIR &&
+  !process.env.PORTABLE_EXECUTABLE_FILE;
+
+const loadAutoUpdater = () => {
+  if (!autoUpdater) autoUpdater = require("electron-updater").autoUpdater;
+  return autoUpdater;
+};
+
+const beginInstall = () => {
+  if (shuttingDown) return;
+  installRequested = false;
+  loadAutoUpdater().quitAndInstall(true, true);
+};
+
+const startUpdater = () => {
+  if (!canUpdate() || updateTimer) return;
+  const updater = loadAutoUpdater();
+  updater.autoDownload = false;
+  updater.autoInstallOnAppQuit = false;
+  updater.verifyUpdateCodeSignature = async () => null;
+  updater.setFeedURL({ provider: "generic", url: UPDATE_FEED });
+
+  updater.on("update-available", (info) => {
+    updateState = {
+      phase: updateState.phase === "downloading" || updateState.phase === "downloaded" ? updateState.phase : "available",
+      version: info?.version ?? updateState.version,
+      percent: updateState.percent,
+      dismissed: updateState.dismissed,
+      message: null,
+    };
+    sendUpdate();
+  });
+
+  updater.on("download-progress", (progress) => {
+    const percent = Number.isFinite(progress?.percent) ? progress.percent : updateState.percent;
+    updateState = { ...updateState, phase: "downloading", percent, message: null };
+    sendUpdate();
+  });
+
+  updater.on("update-downloaded", (info) => {
+    updateState = {
+      phase: "downloaded",
+      version: info?.version ?? updateState.version,
+      percent: 100,
+      dismissed: updateState.dismissed,
+      message: null,
+    };
+    sendUpdate();
+    if (installRequested && !updateState.dismissed) beginInstall();
+  });
+
+  updater.on("error", () => {
+    if (updateState.phase === "downloading" || installRequested) {
+      installRequested = false;
+      updateState = {
+        phase: updateState.version ? "available" : "idle",
+        version: updateState.version,
+        percent: null,
+        dismissed: updateState.dismissed,
+        message: "Could not download the update.",
+      };
+      sendUpdate();
+    }
+  });
+
+  const check = () => {
+    updater.checkForUpdates().catch(() => undefined);
+  };
+  check();
+  updateTimer = setInterval(check, CHECK_INTERVAL_MS);
+};
+
+ipcMain.on("network:getSync", (event) => {
+  event.returnValue = publicNetwork();
+});
+
+ipcMain.handle("network:set", async (_event, payload) => {
+  const server = normalizeServer(payload?.server);
+  if (!server) {
+    return { ok: false, error: "Enter a server address like https://taskman.aamoghtech.org." };
+  }
+  const enabled = payload?.enabled === true;
+  if (enabled === network.enabled && server === network.server) {
+    return { ok: true, unchanged: true, ...publicNetwork() };
+  }
+  network = { enabled, server };
+  const userData = app.getPath("userData");
+  await mkdir(userData, { recursive: true });
+  await writeFile(connectionFile(), `${JSON.stringify({ network: enabled, server }, null, 2)}\n`, "utf8");
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.reload();
+  return { ok: true, ...publicNetwork() };
+});
+
+ipcMain.handle("updater:status", () => updateState);
+ipcMain.handle("updater:later", () => {
+  installRequested = false;
+  updateState = { ...updateState, dismissed: true };
+  sendUpdate();
+  return updateState;
+});
+ipcMain.handle("updater:install", async () => {
+  if (!canUpdate()) return updateState;
+  updateState = { ...updateState, dismissed: false, message: null };
+  if (updateState.phase === "downloaded") {
+    sendUpdate();
+    beginInstall();
+    return updateState;
+  }
+  installRequested = true;
+  updateState = { ...updateState, phase: "downloading", percent: updateState.percent ?? 0 };
+  sendUpdate();
+  try {
+    await loadAutoUpdater().downloadUpdate();
+  } catch {
+    installRequested = false;
+    updateState = {
+      ...updateState,
+      phase: updateState.version ? "available" : "idle",
+      message: "Could not download the update.",
+    };
+    sendUpdate();
+  }
+  return updateState;
+});
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
@@ -174,7 +377,7 @@ if (!gotLock) {
   });
 
   app.whenReady().then(async () => {
-    await unlink(oldConnectionFile()).catch(() => undefined);
+    await loadConnection();
     ipcMain.handle("store:legacy", async () => {
       try {
         return JSON.parse(await readFile(legacyFile(), "utf8"));
@@ -197,6 +400,7 @@ if (!gotLock) {
       installRequestGuard();
       createTray();
       createWindow(`${appOrigin}/`);
+      startUpdater();
     } catch (error) {
       dialog.showErrorBox("TaskMan could not start", error?.message ?? "TaskMan could not start.");
       app.quit();
@@ -205,6 +409,10 @@ if (!gotLock) {
 }
 
 app.on("before-quit", (event) => {
+  if (updateTimer) {
+    clearInterval(updateTimer);
+    updateTimer = null;
+  }
   if (tray) {
     tray.destroy();
     tray = null;

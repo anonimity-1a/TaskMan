@@ -159,3 +159,36 @@ export const formatPeriodRange = (period, anchor, weekStart) => {
 export const weekdayShort = (iso) => ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][weekdayIndex(iso)];
 
 export const dayNumber = (iso) => Number(iso.slice(8));
+
+const disciplineParts = (doc) => ({
+  habits: [...(doc?.habits ?? [])]
+    .map((habit) => ({
+      id: habit?.id ?? "",
+      name: habit?.name ?? "",
+      order: habit?.order ?? 0,
+      tracked: habit?.tracked === true,
+      createdOn: habit?.createdOn ?? "",
+    }))
+    .sort((left, right) => left.order - right.order || left.id.localeCompare(right.id)),
+  checks: Object.keys(doc?.checks ?? {})
+    .sort()
+    .map((id) => [id, [...(doc.checks[id] ?? [])].filter((date) => typeof date === "string").sort()]),
+});
+
+export const disciplineSignature = (doc) => JSON.stringify(disciplineParts(doc));
+
+export const withDiscipline = (serverDoc, localDoc) => ({
+  ...serverDoc,
+  habits: localDoc?.habits ?? serverDoc?.habits ?? [],
+  checks: localDoc?.checks ?? {},
+});
+
+// A pending local copy is the edit that never reached the server, or that lost a race with an older save.
+export const pendingDocument = (cached, server) => {
+  if (!cached?.pending || !cached.document || !server?.document) return null;
+  if (server.revision === cached.revision) {
+    return JSON.stringify(cached.document) === JSON.stringify(server.document) ? null : cached.document;
+  }
+  if (disciplineSignature(cached.document) === disciplineSignature(server.document)) return null;
+  return withDiscipline(server.document, cached.document);
+};

@@ -1,7 +1,8 @@
 import { createReadStream } from "node:fs";
-import { access } from "node:fs/promises";
+import { access, readdir, readFile, stat } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
+import { deflateRawSync } from "node:zlib";
 import { normalizeDocument } from "../src/normalize.js";
 import { bearerToken, checkPassword, createToken, hashPassword, publicUser, readToken } from "./auth.mjs";
 import { openDatabase } from "./db.mjs";
@@ -23,6 +24,15 @@ const legacyFile = process.env.TASKMAN_LEGACY
 const distDir = process.env.TASKMAN_DIST
   ? path.resolve(process.env.TASKMAN_DIST)
   : path.resolve(process.cwd(), "dist");
+const updatesDir = process.env.TASKMAN_UPDATES
+  ? path.resolve(process.env.TASKMAN_UPDATES)
+  : path.resolve(process.cwd(), "updates");
+const releaseDir = path.resolve(process.cwd(), "release");
+const extensionDir = path.resolve(process.cwd(), "extension", "dist");
+const updateDirs = [updatesDir, releaseDir].filter((dir, index, all) => all.indexOf(dir) === index);
+const packageVersion = JSON.parse(
+  await readFile(new URL("../package.json", import.meta.url), "utf8"),
+).version;
 const listenPort = () => Number(process.env.PORT) || 8787;
 const listenHost = () => process.env.TASKMAN_HOST || "0.0.0.0";
 const db = await openDatabase({ file: dataFile, legacyFile });
@@ -139,6 +149,222 @@ const contentTypes = {
   ".woff2": "font/woff2",
   ".ttf": "font/ttf",
   ".otf": "font/otf",
+  ".yml": "text/yaml; charset=utf-8",
+  ".yaml": "text/yaml; charset=utf-8",
+  ".exe": "application/octet-stream",
+  ".zip": "application/zip",
+  ".blockmap": "application/octet-stream",
+};
+
+const sendText = (request, response, status, text) => {
+  response.writeHead(status, {
+    "Content-Type": "text/plain; charset=utf-8",
+    "Content-Length": Buffer.byteLength(text),
+    "Cache-Control": "no-store",
+    ...corsHeaders(request),
+  });
+  response.end(request.method === "HEAD" ? undefined : text);
+};
+
+const existingUpdate = async (name) => {
+  for (const dir of updateDirs) {
+    const filePath = path.resolve(dir, name);
+    const relative = path.relative(dir, filePath);
+    if (relative.startsWith("..") || path.isAbsolute(relative)) continue;
+    try {
+      await access(filePath);
+      return filePath;
+    } catch {
+      // This folder does not have the file.
+    }
+  }
+  return "";
+};
+
+const publishedUpdate = (name) =>
+  name === "latest.yml" || /^TaskMan-Setup-[A-Za-z0-9._-]+\.exe(?:\.blockmap)?$/.test(name);
+
+const manifestInstaller = async (dir) => {
+  let text = "";
+  try {
+    text = await readFile(path.join(dir, "latest.yml"), "utf8");
+  } catch {
+    return "";
+  }
+  const match = text.match(/^path:\s*['"]?(.+?)['"]?\s*$/m);
+  const named = match?.[1]?.trim() ?? "";
+  if (!/^TaskMan-Setup-[A-Za-z0-9._-]+\.exe$/.test(named)) return "";
+  const filePath = path.resolve(dir, named);
+  const relative = path.relative(dir, filePath);
+  if (relative.startsWith("..") || path.isAbsolute(relative)) return "";
+  try {
+    await access(filePath);
+    return filePath;
+  } catch {
+    return "";
+  }
+};
+
+const resolveInstaller = async () => {
+  const literal = await existingUpdate("TaskMan-Setup.exe");
+  if (literal) return literal;
+  for (const dir of updateDirs) {
+    const fromManifest = await manifestInstaller(dir);
+    if (fromManifest) return fromManifest;
+  }
+  if (typeof packageVersion !== "string" || !packageVersion) return "";
+  return existingUpdate(`TaskMan-Setup-${packageVersion}.exe`);
+};
+
+const crcTable = new Uint32Array(256);
+for (let n = 0; n < 256; n += 1) {
+  let c = n;
+  for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  crcTable[n] = c >>> 0;
+}
+
+const crc32 = (buffer) => {
+  let crc = 0xffffffff;
+  for (let i = 0; i < buffer.length; i += 1) crc = crcTable[(crc ^ buffer[i]) & 0xff] ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
+};
+
+const listExtensionFiles = async (dir, prefix = "") => {
+  const entries = await readdir(dir, { withFileTypes: true });
+  const files = [];
+  for (const entry of entries) {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) files.push(...(await listExtensionFiles(full, rel)));
+    else if (entry.isFile()) files.push({ name: rel, full });
+  }
+  return files;
+};
+
+const zipDirectory = async (dir) => {
+  const files = await listExtensionFiles(dir);
+  if (files.length === 0) return null;
+  const parts = [];
+  const centrals = [];
+  let offset = 0;
+  for (const file of files) {
+    const data = await readFile(file.full);
+    const compressed = deflateRawSync(data);
+    const name = Buffer.from(file.name.replaceAll("\\", "/"));
+    const crc = crc32(data);
+    const local = Buffer.alloc(30 + name.length);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(8, 8);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(compressed.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(name.length, 26);
+    name.copy(local, 30);
+    parts.push(local, compressed);
+    const central = Buffer.alloc(46 + name.length);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(8, 10);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(compressed.length, 20);
+    central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(name.length, 28);
+    central.writeUInt32LE(offset, 42);
+    name.copy(central, 46);
+    centrals.push(central);
+    offset += local.length + compressed.length;
+  }
+  const centralBuf = Buffer.concat(centrals);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(files.length, 8);
+  eocd.writeUInt16LE(files.length, 10);
+  eocd.writeUInt32LE(centralBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...parts, centralBuf, eocd]);
+};
+
+const sendBytes = (request, response, body, { type, filename }) => {
+  response.writeHead(200, {
+    "Content-Type": type,
+    "Content-Length": body.length,
+    "Content-Disposition": `attachment; filename="${filename}"`,
+    "Cache-Control": "no-cache",
+    ...corsHeaders(request),
+  });
+  if (request.method === "HEAD") response.end();
+  else response.end(body);
+};
+
+const sendUpdateFile = async (request, response, filePath, { attachment, cache, filename }) => {
+  const info = await stat(filePath);
+  const type = contentTypes[path.extname(filePath).toLowerCase()] ?? "application/octet-stream";
+  const headers = {
+    "Content-Type": type,
+    "Content-Length": info.size,
+    "Cache-Control": cache,
+    ...corsHeaders(request),
+  };
+  if (attachment) {
+    headers["Content-Disposition"] = `attachment; filename="${filename || path.basename(filePath)}"`;
+  }
+  response.writeHead(200, headers);
+  if (request.method === "HEAD") {
+    response.end();
+    return;
+  }
+  createReadStream(filePath).pipe(response);
+};
+
+const serveUpdates = async (request, response, pathname) => {
+  const raw = pathname.slice("/updates/".length);
+  if (!raw) {
+    sendText(request, response, 404, "The Windows installer is not published on this server yet.");
+    return;
+  }
+  const name = raw;
+  if (!name || name !== path.basename(name)) {
+    sendText(request, response, 404, "The Windows installer is not published on this server yet.");
+    return;
+  }
+  const extensionZip =
+    typeof packageVersion === "string" && packageVersion
+      ? `TaskMan-Extension-${packageVersion}.zip`
+      : "TaskMan-Extension.zip";
+  if (name === extensionZip || name === "TaskMan-Extension.zip") {
+    const packed = (await existingUpdate(extensionZip)) || (await existingUpdate("TaskMan-Extension.zip"));
+    if (packed) {
+      await sendUpdateFile(request, response, packed, {
+        attachment: true,
+        cache: "no-cache",
+        filename: extensionZip,
+      });
+      return;
+    }
+    let body = null;
+    try {
+      body = await zipDirectory(extensionDir);
+    } catch {
+      body = null;
+    }
+    if (!body) {
+      sendText(request, response, 404, "The browser extension has not been built yet.");
+      return;
+    }
+    sendBytes(request, response, body, { type: "application/zip", filename: extensionZip });
+    return;
+  }
+  const alias = name === "TaskMan-Setup.exe";
+  const filePath = alias ? await resolveInstaller() : publishedUpdate(name) ? await existingUpdate(name) : "";
+  if (!filePath) {
+    sendText(request, response, 404, "The Windows installer is not published on this server yet.");
+    return;
+  }
+  const attachment = [".exe", ".zip"].includes(path.extname(filePath).toLowerCase());
+  const cache = alias || filePath.endsWith(".yml") ? "no-cache" : "public, max-age=86400";
+  await sendUpdateFile(request, response, filePath, { attachment, cache });
 };
 
 const serveStatic = async (request, response, pathname) => {
@@ -441,7 +667,20 @@ const server = createServer((request, response) => {
     sendJson(request, response, 405, { error: "Method not allowed" });
     return;
   }
-  const pathname = decodeURIComponent(url.pathname);
+  let pathname = "/";
+  try {
+    pathname = decodeURIComponent(url.pathname);
+  } catch {
+    sendText(request, response, 400, "That download link is not valid.");
+    return;
+  }
+  if (pathname === "/updates" || pathname.startsWith("/updates/")) {
+    serveUpdates(request, response, pathname).catch((error) => {
+      console.error(error);
+      if (!response.headersSent) sendText(request, response, 500, "The installer could not be downloaded.");
+    });
+    return;
+  }
   serveStatic(request, response, pathname === "/" ? "/index.html" : pathname).catch((error) => {
     console.error(error);
     if (!response.headersSent) sendJson(request, response, 500, { error: "TaskMan could not load" });

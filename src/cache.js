@@ -13,6 +13,8 @@ const snapshotOf = (value) => {
   return {
     revision: value.revision,
     document: normalizeDocument(value.document),
+    pending: value.pending === true,
+    savedAt: Number.isFinite(value.savedAt) ? value.savedAt : 0,
   };
 };
 
@@ -61,17 +63,27 @@ const withStore = async (mode, run) => {
   }
 };
 
+const newerSnapshot = (left, right) => {
+  if (!left) return right;
+  if (!right) return left;
+  return left.savedAt >= right.savedAt ? left : right;
+};
+
 export const readTaskCache = async (userId) => {
   const key = cacheKey(userId);
+  let stored = null;
+  let memory = null;
   try {
-    return snapshotOf(await withStore("readonly", (store) => store.get(key)));
+    memory = snapshotOf(memoryGet(key));
   } catch {
-    try {
-      return snapshotOf(memoryGet(key));
-    } catch {
-      return null;
-    }
+    memory = null;
   }
+  try {
+    stored = snapshotOf(await withStore("readonly", (store) => store.get(key)));
+  } catch {
+    stored = null;
+  }
+  return newerSnapshot(memory, stored);
 };
 
 export const writeTaskCache = async (userId, snapshot) => {
@@ -79,12 +91,18 @@ export const writeTaskCache = async (userId, snapshot) => {
   const value = {
     revision: snapshot.revision,
     document: snapshot.document,
+    pending: snapshot.pending === true,
     savedAt: Date.now(),
   };
   try {
+    memorySet(key, value);
+  } catch {
+    /* The browser refused the local copy. IndexedDB is tried next. */
+  }
+  try {
     await withStore("readwrite", (store) => store.put(value, key));
   } catch {
-    memorySet(key, value);
+    /* localStorage already holds the copy when that write succeeded. */
   }
 };
 

@@ -4,6 +4,7 @@ import {
   deleteAccount,
   fetchMe,
   findLegacyDocument,
+  keepaliveSave,
   loadSnapshot,
   logoutAccount,
   saveSnapshot,
@@ -13,6 +14,7 @@ import {
 import { clearLegacyConnection, clearSession, getSession, saveSession } from "./auth.js";
 import { clearTaskCache, readTaskCache, writeTaskCache } from "./cache.js";
 import { AuthScreen } from "./components/AuthScreen.jsx";
+import { UpdateBar } from "./components/UpdateBar.jsx";
 import { Board } from "./components/Board.jsx";
 import { BrowseView } from "./components/BrowseView.jsx";
 import { DisplayMenu } from "./components/DisplayMenu.jsx";
@@ -27,6 +29,7 @@ import { TaskDetail } from "./components/TaskDetail.jsx";
 import { TaskList } from "./components/TaskList.jsx";
 import { exportTodoistCsv, importTodoistCsv } from "./csv.js";
 import { DISPLAY_STORAGE_VERSION, loadDisplay, saveDisplay } from "./display.js";
+import { disciplineSignature, pendingDocument, withDiscipline } from "./habits.js";
 import { automaticReminder, localTime, setDatePrefs } from "./dates.js";
 import { applyTheme, clearSettings, loadSettings, playCompleteSound, saveSettings } from "./settings.js";
 import { applyPriorityShorthand, parseQuickAdd } from "./parse.js";
@@ -127,16 +130,42 @@ export function App() {
   const pumpingRef = useRef(false);
   const userIdRef = useRef(null);
   const logoutRef = useRef(async () => {});
+  const commitRef = useRef(() => {});
+  const desiredRef = useRef(null);
+  const dirtyRef = useRef(false);
+  const baseRevisionRef = useRef(0);
+  const editSeq = useRef(0);
   const chordRef = useRef("");
   setDatePrefs(settings);
   const today = localISODate();
 
   const applySnapshot = useCallback((snapshot, userId) => {
     if (userIdRef.current !== userId) return;
+    if (dirtyRef.current && (savingRef.current > 0 || pendingRef.current)) return;
+    const restored = pendingDocument(
+      dirtyRef.current
+        ? { pending: true, revision: baseRevisionRef.current, document: desiredRef.current }
+        : null,
+      snapshot,
+    );
+    if (restored) {
+      revisionRef.current = snapshot.revision;
+      baseRevisionRef.current = snapshot.revision;
+      docRef.current = restored;
+      desiredRef.current = restored;
+      dirtyRef.current = true;
+      setDoc(restored);
+      writeTaskCache(userId, { revision: snapshot.revision, document: restored, pending: true }).catch(() => undefined);
+      queueMicrotask(() => commitRef.current(restored));
+      return;
+    }
     revisionRef.current = snapshot.revision;
+    baseRevisionRef.current = snapshot.revision;
     docRef.current = snapshot.document;
+    desiredRef.current = snapshot.document;
+    dirtyRef.current = false;
     setDoc(snapshot.document);
-    writeTaskCache(userId, snapshot).catch(() => undefined);
+    writeTaskCache(userId, { ...snapshot, pending: false }).catch(() => undefined);
   }, []);
 
   const logout = useCallback(async () => {
@@ -146,7 +175,10 @@ export function App() {
     clearSession();
     if (userId) await clearTaskCache(userId).catch(() => undefined);
     revisionRef.current = 0;
+    baseRevisionRef.current = 0;
     docRef.current = null;
+    desiredRef.current = null;
+    dirtyRef.current = false;
     pendingRef.current = null;
     setDoc(null);
     setLegacy(null);
@@ -211,6 +243,11 @@ export function App() {
     (async () => {
       const cached = await readTaskCache(userId);
       if (cancelled || userIdRef.current !== userId) return;
+      if (cached?.pending && cached.document) {
+        desiredRef.current = cached.document;
+        dirtyRef.current = true;
+        baseRevisionRef.current = cached.revision;
+      }
       if (cached && !docRef.current) {
         revisionRef.current = cached.revision;
         docRef.current = cached.document;
@@ -218,7 +255,7 @@ export function App() {
       }
       try {
         const snapshot = await loadSnapshot();
-        if (cancelled || savingRef.current > 0 || pendingRef.current) return;
+        if (cancelled || userIdRef.current !== userId || savingRef.current > 0 || pendingRef.current) return;
         applySnapshot(snapshot, userId);
         setError("");
         const previous = await findLegacyDocument(snapshot.document);
@@ -274,7 +311,10 @@ export function App() {
       if (event.key !== "taskman-session" || event.newValue) return;
       userIdRef.current = null;
       revisionRef.current = 0;
+      baseRevisionRef.current = 0;
       docRef.current = null;
+      desiredRef.current = null;
+      dirtyRef.current = false;
       pendingRef.current = null;
       setDoc(null);
       setLegacy(null);
@@ -287,45 +327,81 @@ export function App() {
   }, []);
 
   const commit = useCallback((next) => {
+    const seq = ++editSeq.current;
+    if (!dirtyRef.current) baseRevisionRef.current = revisionRef.current;
+    dirtyRef.current = true;
+    desiredRef.current = next;
     pendingRef.current = next;
     setDoc(next);
+    if (userIdRef.current) {
+      writeTaskCache(userIdRef.current, {
+        revision: baseRevisionRef.current,
+        document: next,
+        pending: true,
+      }).catch(() => undefined);
+    }
     if (pumpingRef.current) return;
     const pump = async () => {
       pumpingRef.current = true;
       while (pendingRef.current) {
         const toSave = pendingRef.current;
+        const savingSeq = editSeq.current;
         pendingRef.current = null;
         savingRef.current += 1;
         try {
           const saved = await saveSnapshot(toSave, revisionRef.current);
           revisionRef.current = saved.revision;
+          baseRevisionRef.current = saved.revision;
           docRef.current = saved.document;
-          if (userIdRef.current) writeTaskCache(userIdRef.current, saved).catch(() => undefined);
-          if (!pendingRef.current) setDoc(saved.document);
+          if (savingSeq === editSeq.current) {
+            dirtyRef.current = false;
+            desiredRef.current = saved.document;
+            if (userIdRef.current) {
+              writeTaskCache(userIdRef.current, { ...saved, pending: false }).catch(() => undefined);
+            }
+            if (!pendingRef.current) setDoc(saved.document);
+          }
           setError("");
         } catch (reason) {
-          pendingRef.current = null;
+          if (reason?.name === "AbortError") break;
           if (reason?.status === 401) {
+            dirtyRef.current = false;
             await logoutRef.current();
-          } else if (reason?.status === 409 && reason.document) {
+            break;
+          }
+          if (reason?.status === 409 && reason.document) {
             revisionRef.current = reason.revision;
-            docRef.current = reason.document;
-            setDoc(reason.document);
-            if (userIdRef.current) {
-              writeTaskCache(userIdRef.current, {
-                revision: reason.revision,
-                document: reason.document,
-              }).catch(() => undefined);
+            baseRevisionRef.current = reason.revision;
+            const local = desiredRef.current ?? toSave;
+            const merged = withDiscipline(reason.document, local);
+            const keepLocal = disciplineSignature(merged) !== disciplineSignature(reason.document);
+            docRef.current = keepLocal ? merged : reason.document;
+            desiredRef.current = docRef.current;
+            setDoc(docRef.current);
+            if (keepLocal) {
+              dirtyRef.current = true;
+              pendingRef.current = merged;
+            } else {
+              dirtyRef.current = false;
+              if (userIdRef.current) {
+                writeTaskCache(userIdRef.current, {
+                  revision: reason.revision,
+                  document: reason.document,
+                  pending: false,
+                }).catch(() => undefined);
+              }
             }
             setToast("Updated on another device");
             setError("");
           } else {
-            setDoc(docRef.current);
+            dirtyRef.current = true;
+            desiredRef.current = toSave;
             setError(
               reason instanceof Error
                 ? reason.message
                 : "Could not reach TaskMan. This change was not saved.",
             );
+            break;
           }
         } finally {
           savingRef.current -= 1;
@@ -334,6 +410,16 @@ export function App() {
       pumpingRef.current = false;
     };
     pump();
+  }, []);
+  commitRef.current = commit;
+
+  useEffect(() => {
+    const flush = () => {
+      if (!dirtyRef.current || !desiredRef.current) return;
+      keepaliveSave(desiredRef.current, revisionRef.current);
+    };
+    window.addEventListener("pagehide", flush);
+    return () => window.removeEventListener("pagehide", flush);
   }, []);
 
   const changeView = useCallback((next) => {
@@ -422,8 +508,10 @@ export function App() {
   useEffect(() => {
     if (!doc) return undefined;
     const check = () => {
+      const current = docRef.current;
+      if (!current) return;
       const now = new Date();
-      const due = dueReminders(doc, localISODate(now), localTime(now)).filter((task) => {
+      const due = dueReminders(current, localISODate(now), localTime(now)).filter((task) => {
         const key = `${task.id}:${task.due}T${task.reminder}`;
         return !firedReminders.current.has(key);
       });
@@ -431,7 +519,7 @@ export function App() {
       for (const task of due) {
         firedReminders.current.add(`${task.id}:${task.due}T${task.reminder}`);
       }
-      let next = doc;
+      let next = current;
       for (const task of due) next = stampReminder(next, task);
       setToast(`Reminder: ${due.map((task) => task.title).join(", ")}`);
       for (const task of due) {
@@ -536,18 +624,25 @@ export function App() {
     setUser(session.user);
   };
 
+  const shell = (child) => (
+    <div className="flex h-full min-h-0 flex-col">
+      <UpdateBar />
+      <div className="min-h-0 flex-1">{child}</div>
+    </div>
+  );
+
   if (user === undefined) {
-    return (
-      <main className="grid h-full place-items-center text-sm text-neutral-400">Loading tasks…</main>
+    return shell(
+      <main className="grid h-full place-items-center text-sm text-neutral-400">Loading tasks…</main>,
     );
   }
 
   if (!user) {
-    return <AuthScreen onAuth={signIn} />;
+    return shell(<AuthScreen onAuth={signIn} />);
   }
 
   if (!doc || !selection || !counts) {
-    return (
+    return shell(
       <main className="grid h-full place-items-center gap-3 px-6 text-center text-sm text-neutral-400">
         <p>{error || "Loading tasks…"}</p>
         {error ? (
@@ -555,7 +650,7 @@ export function App() {
             Log out
           </button>
         ) : null}
-      </main>
+      </main>,
     );
   }
 
@@ -592,7 +687,7 @@ export function App() {
     else changeView(priorView.current.kind === "search" ? { kind: "inbox" } : priorView.current);
   };
 
-  return (
+  return shell(
     <div className="relative flex h-full overflow-hidden bg-[var(--canvas)] text-neutral-100">
       {sidebarOpen ? (
         <div className="fixed inset-y-0 left-0 z-40 flex md:static">
@@ -1074,6 +1169,6 @@ export function App() {
           {toast}
         </p>
       ) : null}
-    </div>
+    </div>,
   );
 }
